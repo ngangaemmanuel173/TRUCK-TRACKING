@@ -16,6 +16,7 @@ canvas{max-width:100%;display:block;margin-top:12px}
 <h1>Truck Report Maker</h1>
 <p>Choose the Excel, CSV or PDF file exported from Safetrac or Wialon. It is read on your device.</p>
 <label>Company name<br><input id="co" value="SURAJ ASHOK LIMITED"></label><br>
+<label>Show <select id="view"><option value="day">Daily summary</option><option value="all">Every record</option></select></label><br>
 <input id="file" type="file" accept=".xlsx,.xls,.csv,.pdf"><p id="msg" role="status"></p>
 <button id="save" hidden>Download image</button>
 <div id="pages"></div>
@@ -41,20 +42,46 @@ function parse(){
  });
  return{stats,tables};
 }
+const DAY=/^\s*(\d{2}[./-]\d{2}[./-]\d{4}|\d{4}-\d{2}-\d{2})/;
+const secs=v=>{const m=String(v).match(/^(?:(\d+)\s*days?\s*)?(\d+):(\d{2})(?::(\d{2}))?$/);return m?(+m[1]||0)*86400+m[2]*3600+m[3]*60+(+m[4]||0):null};
+const hm=n=>Math.floor(n/3600)+'h '+String(Math.floor(n%3600/60)).padStart(2,'0')+'m';
+function daily(tb){
+ let d=-1;tb.head.some((h,i)=>tb.body.some(l=>DAY.test(l[i]))&&(d=i,true));
+ if(d<0)return tb;
+ const u=tb.head.findIndex(h=>/^(grouping|unit|object)$/i.test(h));
+ if(u>=0&&new Set(tb.body.map(l=>l[u])).size===tb.body.length)return tb;
+ const days=new Map();
+ tb.body.forEach(l=>{const m=String(l[d]).match(DAY);if(!m)return;const k=(u<0?'':l[u]+'|')+m[1];days.has(k)||days.set(k,[]);days.get(k).push(l)});
+ const cols=[];
+ tb.head.forEach((h,i)=>{
+  if(/avg|average|initial|final|max|min|speed|time$|beginning|^end/i.test(h))return;
+  if(/duration|engine hours|in motion|idling|off-time|parking time/i.test(h)&&tb.body.some(l=>secs(l[i])!==null))cols.push({h,i,f:r=>hm(r.reduce((a,l)=>a+(secs(l[i])||0),0))});
+  else if(/mileage|distance|consumed|filled|stolen|drained/i.test(h))cols.push({h,i,f:r=>String(Math.round(r.reduce((a,l)=>a+(parseFloat(l[i])||0),0)*10)/10)});
+ });
+ const one=/trip/i.test(tb.n)?'Trips':'Records';
+ return{n:tb.n+' · daily summary',head:[...(u<0?[]:['Truck']),'Date',one,...cols.map(c=>'Total '+c.h)],body:[...days].map(([k,r])=>[...k.split('|'),r.length,...cols.map(c=>c.f(r))])};
+}
+function tripCount(tb){
+ if(!tb)return null;
+ const rows=tb.body.filter(l=>!l.some(v=>/^total/i.test(v))),n=tb.head.findIndex(h=>/^(count|trips|trips count)$/i.test(h));
+ if(n>=0)return rows.reduce((a,l)=>a+(parseFloat(l[n])||0),0);
+ const u=tb.head.findIndex(h=>/^(grouping|unit|object)$/i.test(h));
+ return u>=0&&new Set(rows.map(l=>l[u])).size===rows.length?null:rows.length;
+}
 function draw(){
  const{stats,tables}=parse();
  if(!stats.length&&!tables.length)throw Error('No data found in that file.');
  const all=[...stats];
  tables.filter(t=>/summary/i.test(t.n)&&t.body.length===1).forEach(t=>t.head.forEach((h,i)=>all.push([h,t.body[0][i]])));
  const find=re=>{const f=all.find(([k,v])=>re.test(k)&&v!=='');return f?f[1]:null};
- const unit=find(/^(unit|object|grouping)$/i)||name;
+ const unit=find(/^(unit|unit group|object|grouping)$/i)||name;
  const km=find(/^mileage in all|^mileage|distance|mileage in trips/i),used=find(/^(fuel )?consumed( by fls)?$|^fuel consumed/i),
   filled=find(/^total filled|^filled/i),level=find(/^final fuel level/i),eng=find(/engine hours/i),
   drops=find(/^total (drains|thefts)|count of thefts/i),drained=find(/^total drained|^stolen/i),
   trips=tables.find(t=>/trip/i.test(t.n));
  const L=(v,u)=>v===null?null:isNaN(parseFloat(v))?clean(v):Math.round(parseFloat(v))+u;
  const bad=used!==null&&parseFloat(used)===0&&parseFloat(km)>5;
- const cards=[['TRIPS',trips?trips.body.filter(l=>!/total/i.test(l[0])).length:null],['DISTANCE',L(km,' km')],
+ const cards=[['TRIPS',tripCount(trips)],['DISTANCE',L(km,' km')],
   ['FUEL USED',bad?'CHECK':L(used,' L'),bad],['ENGINE HOURS',eng===null?null:clean(eng)],['TANK LEVEL',L(level,' L')],['REFUELS',L(filled,' L')],
   ['FUEL DROPS',drops===null?null:clean(drops)+(parseFloat(drops)?' · '+(L(drained,' L')||''):''),parseFloat(drops)>0]]
   .filter(a=>a[1]!==null);
@@ -62,6 +89,7 @@ function draw(){
  if(bad)warn.push('Fuel used shows 0 L although the truck moved. Check the sensor.');
  if(parseFloat(drops)>0)warn.push('Fuel drop alerts are not confirmed thefts. Verify first.');
  if(stats.length)tables.push({n:'All statistics',head:['Item','Value'],body:stats});
+ if($('view').value==='day')tables.forEach((tb,i)=>{if(tb.n!=='All statistics')tables[i]=daily(tb)});
  const MAX=3000,per=t=>t.head.length<=2?2:4,rh=t=>20+Math.ceil(t.head.length/per(t))*44;
  const H=220+Math.ceil(cards.length/3)*126+warn.length*34+tables.reduce((a,t)=>a+(t.n==='All statistics'?60+Math.ceil(t.body.length/2)*52:50+Math.min(t.body.length,MAX)*(rh(t)+10)+(t.body.length>MAX?30:0)),0)+30;
  const ops=[],cuts=[];
@@ -140,7 +168,7 @@ $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;name=f.name.
   Object.values(wb.Sheets).forEach(s=>{const k=Object.keys(s).filter(a=>a[0]!=='!').map(XLSX.utils.decode_cell);
    if(k.length)s['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:Math.max(...k.map(a=>a.r)),c:Math.max(...k.map(a=>a.c))}})});
   run()}catch{$('msg').textContent='Could not read that file. Choose an Excel, CSV or text PDF export.'}};
-$('co').oninput=()=>wb&&run();
+$('view').onchange=$('co').oninput=()=>wb&&run();
 $('save').onclick=()=>{
  if(pages.length>1){const pdf=new jspdf.jsPDF({unit:'px',format:[852,pages[0].height],hotfixes:['px_scaling']});
   pages.forEach((p,i)=>{if(i)pdf.addPage([852,p.height],p.height>852?'p':'l');pdf.addImage(p.toDataURL('image/jpeg',.85),'JPEG',0,0,852,p.height)});
