@@ -14,14 +14,16 @@ button{background:#244e4b;color:#fff;border:0;border-radius:6px;padding:10px 18p
 canvas{max-width:100%;display:block;margin-top:12px}
 </style></head><body><main>
 <h1>Truck Report Maker</h1>
-<p>Choose the Excel file exported from Safetrac or Wialon. It is read on your device.</p>
+<p>Choose the Excel, CSV or PDF file exported from Safetrac or Wialon. It is read on your device.</p>
 <label>Company name<br><input id="co" value="SURAJ ASHOK LIMITED"></label><br>
-<input id="file" type="file" accept=".xlsx,.xls,.csv"><p id="msg" role="status"></p>
+<input id="file" type="file" accept=".xlsx,.xls,.csv,.pdf"><p id="msg" role="status"></p>
 <button id="save" hidden>Download image</button>
 <canvas id="c" width="0" height="0"></canvas>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script>
+if(typeof pdfjsLib!=='undefined')pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 const $=i=>document.getElementById(i),c=$('c'),D='#244e4b',R='#b3321f',G='#5f6b6a';
 let wb,name='report';
 const clean=v=>typeof v==='number'?String(Math.round(v*10)/10):String(v??'').trim();
@@ -88,15 +90,45 @@ function draw(){
   if(tb.body.length>MAX){t((tb.body.length-MAX)+' more rows not shown',28,y+18,16,R,true);y+=30}
  });
 }
+async function readPdf(buf){
+ const doc=await pdfjsLib.getDocument({data:buf}).promise,secs=[];
+ const known=/^(statistics|summary|trips|fuel fillings|fuel thefts|fuel drains|geofences|parkings|stops|speedings|engine hours|chronology|events)$/i;
+ let cur={n:'Statistics',rows:[],x:null};secs.push(cur);
+ for(let p=1;p<=doc.numPages;p++){
+  const items=(await (await doc.getPage(p)).getTextContent()).items.filter(i=>i.str.trim());
+  items.sort((a,b)=>b.transform[5]-a.transform[5]||a.transform[4]-b.transform[4]);
+  const lines=[];
+  items.forEach(i=>{const y=i.transform[5],l=lines[lines.length-1];l&&Math.abs(l.y-y)<3?l.i.push(i):lines.push({y,i:[i]})});
+  lines.forEach(l=>{
+   const cells=[];
+   l.i.sort((a,b)=>a.transform[4]-b.transform[4]).forEach(i=>{const x=i.transform[4],c=cells[cells.length-1];
+    if(c&&x-c.end<5){c.s+=(x-c.end>1?' ':'')+i.str;c.end=x+i.width}else cells.push({s:i.str,x,end:x+i.width})});
+   const first=cells[0].s.trim();
+   if(cells.length===1&&known.test(first)){cur={n:first,rows:[],x:null};secs.push(cur);return}
+   if(cur.n==='Statistics'){if(cells.length===2)cur.rows.push(cells.map(c=>c.s));return}
+   if(!cur.x){if(cells.length>1){cur.x=cells.map(c=>c.x);cur.rows.push(cells.map(c=>c.s))}return}
+   const row=cur.x.map(()=>'');
+   cells.forEach(c=>{let k=0;cur.x.forEach((x,j)=>{if(Math.abs(x-c.x)<Math.abs(cur.x[k]-c.x))k=j});row[k]=(row[k]+' '+c.s).trim()});
+   const prev=cur.rows[cur.rows.length-1];
+   if(cells.length===1&&cur.rows.length>1)row.forEach((v,j)=>{if(v)prev[j]=(prev[j]+' '+v).trim()});
+   else if(row.join('|')!==cur.rows[0].join('|'))cur.rows.push(row);
+  });
+ }
+ const book=XLSX.utils.book_new();
+ secs.filter(s=>s.rows.length).forEach((s,i)=>XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet(s.rows),book.SheetNames.includes(s.n)?s.n.slice(0,27)+i:s.n.slice(0,31)));
+ if(!book.SheetNames.length)throw Error('No readable text in that PDF. A scanned or photographed PDF will not work.');
+ return book;
+}
 function run(){
  try{draw();$('save').hidden=false;$('msg').textContent=''}
  catch(e){c.width=c.height=0;$('save').hidden=true;$('msg').textContent=e.message||'Could not read that file.'}
 }
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;name=f.name.replace(/\.[^.]+$/,'');
- try{wb=XLSX.read(await f.arrayBuffer());
+ try{const buf=await f.arrayBuffer();
+  wb=/\.pdf$/i.test(f.name)?await readPdf(buf):XLSX.read(buf);
   Object.values(wb.Sheets).forEach(s=>{const k=Object.keys(s).filter(a=>a[0]!=='!').map(XLSX.utils.decode_cell);
    if(k.length)s['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:Math.max(...k.map(a=>a.r)),c:Math.max(...k.map(a=>a.c))}})});
-  run()}catch{$('msg').textContent='Could not read that file. Choose the Excel export.'}};
+  run()}catch{$('msg').textContent='Could not read that file. Choose an Excel, CSV or text PDF export.'}};
 $('co').oninput=()=>wb&&run();
 $('save').onclick=()=>{const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download=name+'_report.png';document.body.append(a);a.click();a.remove()};
 </script></body></html>
