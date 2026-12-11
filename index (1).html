@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Truck Report Maker</title>
+<meta name="claude:search" content="Upload a Safetrac or Wialon truck fuel report in Excel and get a one-page report image with distance, fuel, refuels, fuel drop alerts and trips. Green and orange card layout, downloadable as PNG.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f3ede9;--fg:#1f2d2c}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#152221;--fg:#eee;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#152221;--fg:#eee;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:20px}
+input,button{font:inherit;margin:6px 0;max-width:100%}
+button{background:#244e4b;color:#fff;border:0;border-radius:6px;padding:10px 18px}
+canvas{max-width:100%;display:block;margin-top:12px}
+</style></head><body><main>
+<h1>Truck Report Maker</h1>
+<p>Choose the Excel file exported from Safetrac or Wialon. It is read on your device.</p>
+<label>Company name<br><input id="co" value="SURAJ ASHOK LIMITED"></label><br>
+<input id="file" type="file" accept=".xlsx,.xls,.csv"><p id="msg" role="status"></p>
+<button id="save" hidden>Download image</button>
+<canvas id="c" width="0" height="0"></canvas>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $=i=>document.getElementById(i),c=$('c'),D='#244e4b',R='#b3321f',G='#5f6b6a';
+let wb,name='report';
+const clean=v=>typeof v==='number'?String(Math.round(v*10)/10):String(v??'').trim();
+function parse(){
+ const stats=[],tables=[];
+ wb.SheetNames.forEach(n=>{
+  if(/^content$/i.test(n))return;
+  const r=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:''}).filter(l=>l.some(v=>v!==''));
+  if(!r.length)return;
+  if(/statistic/i.test(n)&&r[0].length<=2){r.forEach(l=>stats.push([clean(l[0]),l[1]]));return}
+  let h=r.findIndex(l=>l.filter(v=>v!=='').length>1);if(h<0)h=0;
+  const head=r[h].map(clean),body=r.slice(h+1);
+  if(body.length)tables.push({n,head,body});
+ });
+ return{stats,tables};
+}
+function draw(){
+ const{stats,tables}=parse();
+ if(!stats.length&&!tables.length)throw Error('No data found in that file.');
+ const all=[...stats];
+ tables.filter(t=>/summary/i.test(t.n)&&t.body.length===1).forEach(t=>t.head.forEach((h,i)=>all.push([h,t.body[0][i]])));
+ const find=re=>{const f=all.find(([k,v])=>re.test(k)&&v!=='');return f?f[1]:null};
+ const unit=find(/^(unit|object|grouping)$/i)||name;
+ const km=find(/^mileage in all|^mileage|distance|mileage in trips/i),used=find(/^(fuel )?consumed( by fls)?$|^fuel consumed/i),
+  filled=find(/^total filled|^filled/i),level=find(/^final fuel level/i),eng=find(/engine hours/i),
+  drops=find(/^total (drains|thefts)|count of thefts/i),drained=find(/^total drained|^stolen/i),
+  trips=tables.find(t=>/trip/i.test(t.n));
+ const L=(v,u)=>v===null?null:isNaN(parseFloat(v))?clean(v):Math.round(parseFloat(v))+u;
+ const bad=used!==null&&parseFloat(used)===0&&parseFloat(km)>5;
+ const cards=[['TRIPS',trips?trips.body.filter(l=>!/total/i.test(l[0])).length:null],['DISTANCE',L(km,' km')],
+  ['FUEL USED',bad?'CHECK':L(used,' L'),bad],['ENGINE HOURS',eng===null?null:clean(eng)],['TANK LEVEL',L(level,' L')],['REFUELS',L(filled,' L')],
+  ['FUEL DROPS',drops===null?null:clean(drops)+(parseFloat(drops)?' · '+(L(drained,' L')||''):''),parseFloat(drops)>0]]
+  .filter(a=>a[1]!==null);
+ const warn=[];
+ if(bad)warn.push('Fuel used shows 0 L although the truck moved. Check the sensor.');
+ if(parseFloat(drops)>0)warn.push('Fuel drop alerts are not confirmed thefts. Verify first.');
+ if(stats.length)tables.push({n:'All statistics',head:['Item','Value'],body:stats});
+ const MAX=100,per=t=>t.head.length<=2?2:4,rh=t=>20+Math.ceil(t.head.length/per(t))*44;
+ const H=220+Math.ceil(cards.length/3)*126+warn.length*34+tables.reduce((a,t)=>a+(t.n==='All statistics'?60+Math.ceil(t.body.length/2)*52:50+Math.min(t.body.length,MAX)*(rh(t)+10)+(t.body.length>MAX?30:0)),0)+30;
+ if(H>30000)throw Error('This report is too long for one picture. Export fewer trucks or a shorter period.');
+ c.width=852;c.height=H;
+ const x=c.getContext('2d');
+ const box=(a,b,w,h,f)=>{x.fillStyle=f;x.fillRect(a,b,w,h)};
+ const t=(s,a,b,z,f=D,bold,max=796)=>{x.font=(bold?'bold ':'')+z+'px Arial';x.fillStyle=f;x.fillText(s,a,b,max)};
+ box(0,0,852,H,'#f3ede9');box(0,0,852,172,D);box(0,172,852,6,'#ea6a47');
+ t($('co').value.toUpperCase(),28,62,38,'#fff',true);
+ t(clean(unit)+'  ·  '+clean(find(/^report$/i)||'Truck report'),28,106,23,'#f0a28b',true);
+ const from=find(/^interval beginning/i),to=find(/^interval end/i);
+ if(from)t(clean(from)+'  →  '+clean(to),28,144,20,'#d5dfde');
+ cards.forEach(([a,v,red],i)=>{const px=28+(i%3)*269,py=198+Math.floor(i/3)*126,col=red?R:D;
+  box(px,py,256,114,'#fff');box(px,py,5,114,col);t(a,px+20,py+34,17,G,true);t(String(v),px+20,py+84,32,col,true,222)});
+ let y=220+Math.ceil(cards.length/3)*126;
+ warn.forEach(w=>{t(w,28,y,18,R,true);y+=34});
+ tables.forEach(tb=>{
+  t(tb.n.toUpperCase(),28,y+24,21,D,true);y+=50;
+  if(tb.n==='All statistics'){tb.body.forEach(([k,v],i)=>{const px=28+(i%2)*404,py=y+Math.floor(i/2)*52;
+    box(px,py,392,46,'#fff');t(k,px+12,py+18,13,G,true,370);t(clean(v),px+12,py+38,16,D,false,370)});
+   y+=Math.ceil(tb.body.length/2)*52+10;return}
+  const n=per(tb),w=776/n;
+  tb.body.slice(0,MAX).forEach(l=>{const h=rh(tb);box(28,y,796,h,'#fff');box(28,y,5,h,'#ea6a47');
+   tb.head.forEach((hd,i)=>{const px=48+(i%n)*w,py=y+24+Math.floor(i/n)*44;
+    t(hd.toUpperCase(),px,py,13,G,true,w-14);t(clean(l[i]),px,py+20,17,D,false,w-14)});
+   y+=h+10});
+  if(tb.body.length>MAX){t((tb.body.length-MAX)+' more rows not shown',28,y+18,16,R,true);y+=30}
+ });
+}
+function run(){
+ try{draw();$('save').hidden=false;$('msg').textContent=''}
+ catch(e){c.width=c.height=0;$('save').hidden=true;$('msg').textContent=e.message||'Could not read that file.'}
+}
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;name=f.name.replace(/\.[^.]+$/,'');
+ try{wb=XLSX.read(await f.arrayBuffer());
+  Object.values(wb.Sheets).forEach(s=>{const k=Object.keys(s).filter(a=>a[0]!=='!').map(XLSX.utils.decode_cell);
+   if(k.length)s['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:Math.max(...k.map(a=>a.r)),c:Math.max(...k.map(a=>a.c))}})});
+  run()}catch{$('msg').textContent='Could not read that file. Choose the Excel export.'}};
+$('co').oninput=()=>wb&&run();
+$('save').onclick=()=>{const a=document.createElement('a');a.href=c.toDataURL('image/png');a.download=name+'_report.png';document.body.append(a);a.click();a.remove()};
+</script></body></html>
